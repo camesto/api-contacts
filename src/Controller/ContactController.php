@@ -13,22 +13,19 @@ use Symfony\Component\Validator\Validator\ValidatorInterface;
 
 class ContactController extends AbstractController
 {
+    // POST : créer un contact
     #[Route('/contact', name: 'contact_create', methods: ['POST'])]
     public function create(
         Request $request,
         EntityManagerInterface $entityManager,
         ValidatorInterface $validator
     ): JsonResponse {
-        // Récupération du JSON
         try {
             $data = $request->toArray();
         } catch (BadRequestHttpException $e) {
-            return $this->json([
-                'error' => 'JSON invalide.'
-            ], 400);
+            return $this->json(['error' => 'JSON invalide.'], 400);
         }
 
-        // Création du contact
         $contact = new Contact();
 
         if (is_string($data['email'] ?? null)) {
@@ -43,27 +40,18 @@ class ContactController extends AbstractController
             $contact->setContent($data['content']);
         }
 
-        // Dates de création et de modification
         $now = new \DateTimeImmutable();
         $contact->setDateOfCreation($now);
         $contact->setDateOfUpdate($now);
 
-        // Vérification des contraintes
         $errors = $validator->validate($contact);
 
         if (count($errors) > 0) {
-            $messages = [];
-
-            foreach ($errors as $error) {
-                $messages[$error->getPropertyPath()][] = $error->getMessage();
-            }
-
             return $this->json([
-                'errors' => $messages
+                'errors' => $this->formatErrors($errors)
             ], 400);
         }
 
-        // Vérification de la limite d'une demande par minute
         $repository = $entityManager->getRepository(Contact::class);
 
         $lastContact = $repository->findOneBy(
@@ -76,21 +64,109 @@ class ContactController extends AbstractController
             $lastContact->getDateOfCreation() > $now->modify('-1 minute')
         ) {
             return $this->json([
-                'error' => 'Vous devez attendre une minute avant de renvoyer un contact.'
+                'error' => 'Veuillez attendre une minute avant de renvoyer un contact.'
             ], 429);
         }
 
-        // Enregistrement en base de données
         $entityManager->persist($contact);
         $entityManager->flush();
 
-        return $this->json([
+        return $this->json($this->contactToArray($contact), 201);
+    }
+
+    // GET : récupérer un contact par son ID
+    #[Route('/contact/{id}', name: 'contact_show', methods: ['GET'])]
+    public function show(
+        int $id,
+        EntityManagerInterface $entityManager
+    ): JsonResponse {
+        $contact = $entityManager->getRepository(Contact::class)->find($id);
+
+        if ($contact === null) {
+            return $this->json(['error' => 'Contact introuvable.'], 404);
+        }
+
+        return $this->json($this->contactToArray($contact));
+    }
+
+    // PATCH : modifier un contact
+    #[Route('/contact/{id}', name: 'contact_update', methods: ['PATCH'])]
+    public function update(
+        int $id,
+        Request $request,
+        EntityManagerInterface $entityManager,
+        ValidatorInterface $validator
+    ): JsonResponse {
+        $contact = $entityManager->getRepository(Contact::class)->find($id);
+
+        if ($contact === null) {
+            return $this->json(['error' => 'Contact introuvable.'], 404);
+        }
+
+        try {
+            $data = $request->toArray();
+        } catch (BadRequestHttpException $e) {
+            return $this->json(['error' => 'JSON invalide.'], 400);
+        }
+
+        // On vérifie les types avant de modifier les champs.
+        foreach (['email', 'object', 'content'] as $field) {
+            if (array_key_exists($field, $data) && !is_string($data[$field])) {
+                return $this->json([
+                    'error' => "Le champ $field doit être une chaîne de caractères."
+                ], 400);
+            }
+        }
+
+        if (array_key_exists('email', $data)) {
+            $contact->setEmail($data['email']);
+        }
+
+        if (array_key_exists('object', $data)) {
+            $contact->setObject($data['object']);
+        }
+
+        if (array_key_exists('content', $data)) {
+            $contact->setContent($data['content']);
+        }
+
+        $errors = $validator->validate($contact);
+
+        if (count($errors) > 0) {
+            return $this->json([
+                'errors' => $this->formatErrors($errors)
+            ], 400);
+        }
+
+        $contact->setDateOfUpdate(new \DateTimeImmutable());
+
+        $entityManager->flush();
+
+        return $this->json($this->contactToArray($contact));
+    }
+
+    // Prépare les données du contact au format JSON
+    private function contactToArray(Contact $contact): array
+    {
+        return [
             'id' => $contact->getId(),
             'email' => $contact->getEmail(),
             'object' => $contact->getObject(),
             'content' => $contact->getContent(),
-            'dateOfCreation' => $contact->getDateOfCreation()->format(DATE_ATOM),
-            'dateOfUpdate' => $contact->getDateOfUpdate()->format(DATE_ATOM)
-        ], 201);
+            'dateOfCreation' => $contact->getDateOfCreation()?->format(DATE_ATOM),
+            'dateOfUpdate' => $contact->getDateOfUpdate()?->format(DATE_ATOM),
+        ];
+    }
+
+    // Transforme les erreurs de validation en tableau lisible
+    private function formatErrors(iterable $errors): array
+    {
+        $messages = [];
+
+        foreach ($errors as $error) {
+            $messages[$error->getPropertyPath()][] = $error->getMessage();
+        }
+
+        return $messages;
     }
 }
